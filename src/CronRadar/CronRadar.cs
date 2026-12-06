@@ -44,6 +44,10 @@ namespace CronRadar
         private const int MaxSyncMonitors = 1000;
         private const int MaxSyncParts = 100;
 
+        // Parts share the per-key rate limit; a sync waits at most this long in total on 429s.
+        private static readonly TimeSpan MaxSyncRetryWait = TimeSpan.FromMinutes(2);
+        private static Func<TimeSpan, Task> _delay = delay => Task.Delay(delay);
+
         private static HttpClient GetHttpClient()
         {
             if (_httpClient == null)
@@ -673,11 +677,20 @@ namespace CronRadar
                 // The parts of one sync share an id; the server pauses removed jobs only once
                 // every part has arrived, so a part that fails here leaves every monitor as it was.
                 var syncId = parts > 1 ? Guid.NewGuid().ToString("N") : null;
+                var waited = TimeSpan.Zero;
                 for (var part = 1; part <= Math.Max(parts, 1); part++)
                 {
                     var batch = declarations.Skip((part - 1) * MaxSyncMonitors).Take(MaxSyncMonitors).ToArray();
-                    if (!await SendSyncAsync(source, version, batch, apiKey, syncId, part, parts).ConfigureAwait(false))
-                        return;
+                    while (true)
+                    {
+                        var remainingWait = syncId == null ? TimeSpan.Zero : MaxSyncRetryWait - waited;
+                        var (accepted, retryAfter) = await SendSyncAsync(source, version, batch, apiKey, syncId, part, parts, remainingWait).ConfigureAwait(false);
+                        if (accepted) break;
+                        if (retryAfter is not { } delay) return;
+                        Console.Error.WriteLine($"[CronRadar] Rate limited on part {part} of {parts}; retrying in {delay.TotalSeconds:0} s.");
+                        waited += delay;
+                        await _delay(delay).ConfigureAwait(false);
+                    }
                 }
                 Console.WriteLine($"[CronRadar] Reconciled {valid.Count} monitor(s) for source '{source}'.");
             }
@@ -689,9 +702,13 @@ namespace CronRadar
             }
         }
 
-        /// <summary>Sends one sync request; returns whether the server accepted it. Throws on network failure.</summary>
-        private static async Task<bool> SendSyncAsync(string source, string? version, object[] monitors, string apiKey,
-            string? syncId, int part, int parts)
+        /// <summary>
+        /// Sends one sync request; returns whether the server accepted it and, for a 429 whose
+        /// Retry-After fits within <paramref name="maxRetryWait"/>, how long to wait before resending.
+        /// Throws on network failure.
+        /// </summary>
+        private static async Task<(bool Accepted, TimeSpan? RetryAfter)> SendSyncAsync(string source, string? version, object[] monitors, string apiKey,
+            string? syncId, int part, int parts, TimeSpan maxRetryWait)
         {
             object syncRequest = syncId == null
                 ? new
@@ -723,7 +740,10 @@ namespace CronRadar
             request.Content = content;
 
             var response = await GetHttpClient().SendAsync(request).ConfigureAwait(false);
-            if (response.IsSuccessStatusCode) return true;
+            if (response.IsSuccessStatusCode) return (true, null);
+            if ((int)response.StatusCode == 429 && response.Headers.RetryAfter?.Delta is { } retryAfter
+                && retryAfter > TimeSpan.Zero && retryAfter <= maxRetryWait)
+                return (false, retryAfter);
 
             var detail = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
             var guidance = response.StatusCode == System.Net.HttpStatusCode.Unauthorized
@@ -732,7 +752,7 @@ namespace CronRadar
                     ? "Keep the default reconciliation interval and retry after the server-provided delay."
                     : "Hangfire continues normally; the next reconciliation will retry.";
             Console.Error.WriteLine($"[CronRadar] Reconciliation was rejected ({(int)response.StatusCode} {response.StatusCode}). {guidance} {Bound(detail, 300)}");
-            return false;
+            return (false, null);
         }
 
         #endregion
