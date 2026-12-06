@@ -924,28 +924,73 @@ public class CronRadarHttpTests : IDisposable
     }
 
     [Fact]
-    public async Task SyncMonitorsAsync_AboveTheRequestLimit_RegistersEveryMonitorInUpsertBatches()
+    public async Task SyncMonitorsAsync_UpToTheRequestLimit_SendsNoPartFields()
+    {
+        var bodies = CaptureSyncBodies();
+
+        await CronRadarClient.SyncMonitorsAsync(Definitions(1000), "hangfire");
+
+        Assert.False(Assert.Single(bodies).TryGetProperty("syncId", out _));
+    }
+
+    [Fact]
+    public async Task SyncMonitorsAsync_AboveTheRequestLimit_SendsOneReconcileInParts()
     {
         var bodies = CaptureSyncBodies();
 
         await CronRadarClient.SyncMonitorsAsync(Definitions(2500), "hangfire");
 
         Assert.Equal(new[] { 1000, 1000, 500 }, bodies.Select(b => b.GetProperty("monitors").GetArrayLength()));
-        // A reconcile request would pause every monitor missing from it, including the other batches.
-        Assert.All(bodies, b => Assert.Equal("upsert", b.GetProperty("mode").GetString()));
+        Assert.All(bodies, b => Assert.Equal("reconcile", b.GetProperty("mode").GetString()));
         Assert.All(bodies, b => Assert.Equal("hangfire", b.GetProperty("source").GetString()));
+        Assert.Single(bodies.Select(b => b.GetProperty("syncId").GetString()).Distinct());
+        Assert.Equal(new[] { 1, 2, 3 }, bodies.Select(b => b.GetProperty("part").GetInt32()));
+        Assert.All(bodies, b => Assert.Equal(3, b.GetProperty("parts").GetInt32()));
         var keys = bodies.SelectMany(b => b.GetProperty("monitors").EnumerateArray()).Select(m => m.GetProperty("key").GetString()).ToList();
         Assert.Equal(Definitions(2500).Select(d => d.Key), keys);
     }
 
     [Fact]
-    public async Task SyncMonitorsAsync_RejectedBatch_StopsWithoutThrowing()
+    public async Task SyncMonitorsAsync_EachSyncUsesANewSyncId()
+    {
+        var bodies = CaptureSyncBodies();
+
+        await CronRadarClient.SyncMonitorsAsync(Definitions(1500), "hangfire");
+        await CronRadarClient.SyncMonitorsAsync(Definitions(1500), "hangfire");
+
+        Assert.Equal(2, bodies.Select(b => b.GetProperty("syncId").GetString()).Distinct().Count());
+    }
+
+    [Fact]
+    public async Task SyncMonitorsAsync_RejectedPart_StopsWithoutThrowing()
     {
         var bodies = CaptureSyncBodies(HttpStatusCode.TooManyRequests);
 
         await CronRadarClient.SyncMonitorsAsync(Definitions(2500), "hangfire");
 
         Assert.Single(bodies);
+    }
+
+    [Fact]
+    public async Task SyncMonitorsAsync_AboveWhatOneReconcileCanCarry_SendsNothing()
+    {
+        var bodies = CaptureSyncBodies();
+
+        await CronRadarClient.SyncMonitorsAsync(Definitions(100_001), "hangfire");
+
+        Assert.Empty(bodies);
+    }
+
+    [Fact]
+    public async Task SyncMonitorsAsync_InvalidEntry_SendsNothing()
+    {
+        var bodies = CaptureSyncBodies();
+        var definitions = Definitions(1500);
+        definitions[1200].Schedule = "not a schedule";
+
+        await CronRadarClient.SyncMonitorsAsync(definitions, "hangfire");
+
+        Assert.Empty(bodies);
     }
 
     #endregion

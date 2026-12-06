@@ -39,8 +39,10 @@ namespace CronRadar
         /// </summary>
         public static int DefaultGracePeriodSeconds { get; set; } = CronRadarConstants.DefaultGracePeriodSeconds;
 
-        // The server answers 413 to a sync request carrying more monitors than this.
+        // The server answers 413 to a sync request carrying more monitors than this,
+        // and accepts a reconcile in at most MaxSyncParts parts of up to this many each.
         private const int MaxSyncMonitors = 1000;
+        private const int MaxSyncParts = 100;
 
         private static HttpClient GetHttpClient()
         {
@@ -607,9 +609,10 @@ namespace CronRadar
         /// Reconcile the complete set of monitors for a source in a single request.
         /// Extensions call this on startup and periodically to declare every job they
         /// discover (the authoritative set), so dead-man coverage exists before a job
-        /// ever runs. Invalid entries are skipped, not fatal to the batch. A set larger
-        /// than one request can carry (1,000 monitors) is registered in batches instead,
-        /// which keeps every job declared but does not pause the monitors of removed jobs.
+        /// ever runs. A set with an invalid entry is not sent, so it never pauses monitors
+        /// of jobs that still exist. A set larger than one request can carry (1,000
+        /// monitors) is sent as one reconcile in parts, which the server applies when the
+        /// last part arrives.
         /// </summary>
         /// <param name="monitors">The complete current set of discovered monitors for this source.</param>
         /// <param name="source">Source framework (e.g., "hangfire", "quartz"). Auto-detected if null.</param>
@@ -660,26 +663,23 @@ namespace CronRadar
                     gracePeriod = m.GracePeriod ?? DefaultGracePeriodSeconds
                 }).ToArray();
 
-                if (declarations.Length <= MaxSyncMonitors)
+                var parts = (declarations.Length + MaxSyncMonitors - 1) / MaxSyncMonitors;
+                if (parts > MaxSyncParts)
                 {
-                    if (await SendSyncAsync(source, version, "reconcile", declarations, apiKey).ConfigureAwait(false))
-                        Console.WriteLine($"[CronRadar] Reconciled {valid.Count} monitor(s) for source '{source}'.");
+                    Console.Error.WriteLine($"[CronRadar] Reconciliation skipped: {declarations.Length} monitors exceed the {MaxSyncParts * MaxSyncMonitors} one reconcile can carry. No existing monitors were changed.");
                     return;
                 }
 
-                // Each reconcile request replaces the source's whole registry on the server, so
-                // a registry split across requests is sent as upserts: every job stays declared,
-                // but removed jobs are not paused while the registry exceeds one request.
-                Console.Error.WriteLine($"[CronRadar] {declarations.Length} monitors exceed the {MaxSyncMonitors} one sync request can carry. Registering them in batches; monitors of removed jobs are not paused while the registry is this large.");
-                var sent = 0;
-                for (var start = 0; start < declarations.Length; start += MaxSyncMonitors)
+                // The parts of one sync share an id; the server pauses removed jobs only once
+                // every part has arrived, so a part that fails here leaves every monitor as it was.
+                var syncId = parts > 1 ? Guid.NewGuid().ToString("N") : null;
+                for (var part = 1; part <= Math.Max(parts, 1); part++)
                 {
-                    var batch = declarations.Skip(start).Take(MaxSyncMonitors).ToArray();
-                    if (!await SendSyncAsync(source, version, "upsert", batch, apiKey).ConfigureAwait(false))
-                        break;
-                    sent += batch.Length;
+                    var batch = declarations.Skip((part - 1) * MaxSyncMonitors).Take(MaxSyncMonitors).ToArray();
+                    if (!await SendSyncAsync(source, version, batch, apiKey, syncId, part, parts).ConfigureAwait(false))
+                        return;
                 }
-                Console.WriteLine($"[CronRadar] Registered {sent} of {declarations.Length} monitor(s) for source '{source}'.");
+                Console.WriteLine($"[CronRadar] Reconciled {valid.Count} monitor(s) for source '{source}'.");
             }
             catch (Exception ex)
             {
@@ -690,15 +690,27 @@ namespace CronRadar
         }
 
         /// <summary>Sends one sync request; returns whether the server accepted it. Throws on network failure.</summary>
-        private static async Task<bool> SendSyncAsync(string source, string? version, string mode, object[] monitors, string apiKey)
+        private static async Task<bool> SendSyncAsync(string source, string? version, object[] monitors, string apiKey,
+            string? syncId, int part, int parts)
         {
-            var syncRequest = new
-            {
-                source = source,
-                version = version ?? CronRadarConstants.SdkVersion,
-                mode = mode,
-                monitors = monitors
-            };
+            object syncRequest = syncId == null
+                ? new
+                {
+                    source = source,
+                    version = version ?? CronRadarConstants.SdkVersion,
+                    mode = "reconcile",
+                    monitors = monitors
+                }
+                : new
+                {
+                    source = source,
+                    version = version ?? CronRadarConstants.SdkVersion,
+                    mode = "reconcile",
+                    syncId = syncId,
+                    part = part,
+                    parts = parts,
+                    monitors = monitors
+                };
 
             var json = JsonSerializer.Serialize(syncRequest);
             var content = new StringContent(json, Encoding.UTF8, "application/json");

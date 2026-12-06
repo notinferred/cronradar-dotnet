@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Monitor keys are limited to 100 characters, the server's limit (was 200). A longer key is skipped, and the warning is now written to stderr even when debug logging is off.
 - `CronRadarKeyNormalizer.Normalize` shortens a key over 100 characters to its first 91 characters without trailing hyphens, a hyphen, and the first 8 hex characters of the SHA-256 of the full key. Hangfire and Quartz.NET jobs with long IDs are now monitored under that stable key.
 
+- `SyncMonitors` sends a set of more than 1,000 monitors as one reconcile in parts of up to 1,000 (`syncId`, `part`, `parts`), so removed jobs are still paused once every part arrives. Requires a CronRadar server that accepts multi-part reconcile. A set of more than 100,000 monitors is not sent.
+
 ### Fixed
 - README examples call `CronRadar.CronRadar.X` fully qualified; `CronRadar.X` after `using CronRadar;` did not compile.
 
