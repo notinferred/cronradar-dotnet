@@ -39,6 +39,15 @@ namespace CronRadar
         /// </summary>
         public static int DefaultGracePeriodSeconds { get; set; } = CronRadarConstants.DefaultGracePeriodSeconds;
 
+        // The server answers 413 to a sync request carrying more monitors than this,
+        // and accepts a reconcile in at most MaxSyncParts parts of up to this many each.
+        private const int MaxSyncMonitors = 1000;
+        private const int MaxSyncParts = 100;
+
+        // Parts share the per-key rate limit; a sync waits at most this long in total on 429s.
+        private static readonly TimeSpan MaxSyncRetryWait = TimeSpan.FromMinutes(2);
+        private static Func<TimeSpan, Task> _delay = delay => Task.Delay(delay);
+
         private static HttpClient GetHttpClient()
         {
             if (_httpClient == null)
@@ -604,7 +613,10 @@ namespace CronRadar
         /// Reconcile the complete set of monitors for a source in a single request.
         /// Extensions call this on startup and periodically to declare every job they
         /// discover (the authoritative set), so dead-man coverage exists before a job
-        /// ever runs. Invalid entries are skipped, not fatal to the batch.
+        /// ever runs. A set with an invalid entry is not sent, so it never pauses monitors
+        /// of jobs that still exist. A set larger than one request can carry (1,000
+        /// monitors) is sent as one reconcile in parts, which the server applies when the
+        /// last part arrives.
         /// </summary>
         /// <param name="monitors">The complete current set of discovered monitors for this source.</param>
         /// <param name="source">Source framework (e.g., "hangfire", "quartz"). Auto-detected if null.</param>
@@ -647,44 +659,40 @@ namespace CronRadar
 
                 source ??= DetectSource();
 
-                var syncRequest = new
+                var declarations = valid.Select(m => new
                 {
-                    source = source,
-                    version = version ?? CronRadarConstants.SdkVersion,
-                    mode = "reconcile",
-                    monitors = valid.Select(m => new
+                    key = m.Key,
+                    name = m.Name ?? GenerateReadableName(m.Key),
+                    schedule = m.Schedule,
+                    gracePeriod = m.GracePeriod ?? DefaultGracePeriodSeconds
+                }).ToArray();
+
+                var parts = (declarations.Length + MaxSyncMonitors - 1) / MaxSyncMonitors;
+                if (parts > MaxSyncParts)
+                {
+                    Console.Error.WriteLine($"[CronRadar] Reconciliation skipped: {declarations.Length} monitors exceed the {MaxSyncParts * MaxSyncMonitors} one reconcile can carry. No existing monitors were changed.");
+                    return;
+                }
+
+                // The parts of one sync share an id; the server pauses removed jobs only once
+                // every part has arrived, so a part that fails here leaves every monitor as it was.
+                var syncId = parts > 1 ? Guid.NewGuid().ToString("N") : null;
+                var waited = TimeSpan.Zero;
+                for (var part = 1; part <= Math.Max(parts, 1); part++)
+                {
+                    var batch = declarations.Skip((part - 1) * MaxSyncMonitors).Take(MaxSyncMonitors).ToArray();
+                    while (true)
                     {
-                        key = m.Key,
-                        name = m.Name ?? GenerateReadableName(m.Key),
-                        schedule = m.Schedule,
-                        gracePeriod = m.GracePeriod ?? DefaultGracePeriodSeconds
-                    }).ToArray()
-                };
-
-                var json = JsonSerializer.Serialize(syncRequest);
-                var content = new StringContent(json, Encoding.UTF8, "application/json");
-
-                var auth = Convert.ToBase64String(Encoding.UTF8.GetBytes($"{apiKey}:"));
-                var request = new HttpRequestMessage(HttpMethod.Post, "/api/v1/sync");
-                request.Headers.TryAddWithoutValidation("Authorization", $"Basic {auth}");
-                request.Content = content;
-
-                var response = await GetHttpClient().SendAsync(request).ConfigureAwait(false);
-
-                if (response.IsSuccessStatusCode)
-                {
-                    Console.WriteLine($"[CronRadar] Reconciled {valid.Count} monitor(s) for source '{source}'.");
+                        var remainingWait = syncId == null ? TimeSpan.Zero : MaxSyncRetryWait - waited;
+                        var (accepted, retryAfter) = await SendSyncAsync(source, version, batch, apiKey, syncId, part, parts, remainingWait).ConfigureAwait(false);
+                        if (accepted) break;
+                        if (retryAfter is not { } delay) return;
+                        Console.Error.WriteLine($"[CronRadar] Rate limited on part {part} of {parts}; retrying in {delay.TotalSeconds:0} s.");
+                        waited += delay;
+                        await _delay(delay).ConfigureAwait(false);
+                    }
                 }
-                else
-                {
-                    var detail = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
-                    var guidance = response.StatusCode == System.Net.HttpStatusCode.Unauthorized
-                        ? "Confirm CRONRADAR_API_KEY is active and belongs to this application and deployment environment."
-                        : (int)response.StatusCode == 429
-                            ? "Keep the default reconciliation interval and retry after the server-provided delay."
-                            : "Hangfire continues normally; the next reconciliation will retry.";
-                    Console.Error.WriteLine($"[CronRadar] Reconciliation was rejected ({(int)response.StatusCode} {response.StatusCode}). {guidance} {Bound(detail, 300)}");
-                }
+                Console.WriteLine($"[CronRadar] Reconciled {valid.Count} monitor(s) for source '{source}'.");
             }
             catch (Exception ex)
             {
@@ -692,6 +700,59 @@ namespace CronRadar
                 LogError("Error reconciling monitors", ex);
                 // Never throw - protect user's application
             }
+        }
+
+        /// <summary>
+        /// Sends one sync request; returns whether the server accepted it and, for a 429 whose
+        /// Retry-After fits within <paramref name="maxRetryWait"/>, how long to wait before resending.
+        /// Throws on network failure.
+        /// </summary>
+        private static async Task<(bool Accepted, TimeSpan? RetryAfter)> SendSyncAsync(string source, string? version, object[] monitors, string apiKey,
+            string? syncId, int part, int parts, TimeSpan maxRetryWait)
+        {
+            object syncRequest = syncId == null
+                ? new
+                {
+                    source = source,
+                    version = version ?? CronRadarConstants.SdkVersion,
+                    mode = "reconcile",
+                    monitors = monitors
+                }
+                : new
+                {
+                    source = source,
+                    version = version ?? CronRadarConstants.SdkVersion,
+                    // A server without multi-part support upserts this mode instead of
+                    // reading the part as the whole registry.
+                    mode = "reconcile-part",
+                    syncId = syncId,
+                    part = part,
+                    parts = parts,
+                    monitors = monitors
+                };
+
+            var json = JsonSerializer.Serialize(syncRequest);
+            var content = new StringContent(json, Encoding.UTF8, "application/json");
+
+            var auth = Convert.ToBase64String(Encoding.UTF8.GetBytes($"{apiKey}:"));
+            var request = new HttpRequestMessage(HttpMethod.Post, "/api/v1/sync");
+            request.Headers.TryAddWithoutValidation("Authorization", $"Basic {auth}");
+            request.Content = content;
+
+            var response = await GetHttpClient().SendAsync(request).ConfigureAwait(false);
+            if (response.IsSuccessStatusCode) return (true, null);
+            if ((int)response.StatusCode == 429 && response.Headers.RetryAfter?.Delta is { } retryAfter
+                && retryAfter > TimeSpan.Zero && retryAfter <= maxRetryWait)
+                return (false, retryAfter);
+
+            var detail = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
+            var guidance = response.StatusCode == System.Net.HttpStatusCode.Unauthorized
+                ? "Confirm CRONRADAR_API_KEY is active and belongs to this application and deployment environment."
+                : (int)response.StatusCode == 429
+                    ? "Keep the default reconciliation interval and retry after the server-provided delay."
+                    : "Hangfire continues normally; the next reconciliation will retry.";
+            Console.Error.WriteLine($"[CronRadar] Reconciliation was rejected ({(int)response.StatusCode} {response.StatusCode}). {guidance} {Bound(detail, 300)}");
+            return (false, null);
         }
 
         #endregion

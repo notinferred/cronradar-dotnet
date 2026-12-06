@@ -886,4 +886,188 @@ public class CronRadarHttpTests : IDisposable
     }
 
     #endregion
+
+    #region SyncMonitors Tests
+
+    private List<JsonElement> CaptureSyncBodies(HttpStatusCode status = HttpStatusCode.OK)
+    {
+        var bodies = new List<JsonElement>();
+        var mockHandler = new Mock<HttpMessageHandler>();
+        mockHandler
+            .Protected()
+            .Setup<Task<HttpResponseMessage>>(
+                "SendAsync",
+                ItExpr.IsAny<HttpRequestMessage>(),
+                ItExpr.IsAny<CancellationToken>())
+            .Returns<HttpRequestMessage, CancellationToken>(async (req, _) =>
+            {
+                bodies.Add(JsonSerializer.Deserialize<JsonElement>(await req.Content!.ReadAsStringAsync()));
+                return new HttpResponseMessage(status) { Content = new StringContent("{}") };
+            });
+        InjectMockHttpClient(mockHandler);
+        return bodies;
+    }
+
+    private static List<MonitorDefinition> Definitions(int count) =>
+        Enumerable.Range(0, count).Select(i => new MonitorDefinition { Key = $"job-{i}", Schedule = "0 2 * * *" }).ToList();
+
+    [Fact]
+    public async Task SyncMonitorsAsync_UpToTheRequestLimit_ReconcilesInOneRequest()
+    {
+        var bodies = CaptureSyncBodies();
+
+        await CronRadarClient.SyncMonitorsAsync(Definitions(1000), "hangfire");
+
+        var body = Assert.Single(bodies);
+        Assert.Equal("reconcile", body.GetProperty("mode").GetString());
+        Assert.Equal(1000, body.GetProperty("monitors").GetArrayLength());
+    }
+
+    [Fact]
+    public async Task SyncMonitorsAsync_UpToTheRequestLimit_SendsNoPartFields()
+    {
+        var bodies = CaptureSyncBodies();
+
+        await CronRadarClient.SyncMonitorsAsync(Definitions(1000), "hangfire");
+
+        Assert.False(Assert.Single(bodies).TryGetProperty("syncId", out _));
+    }
+
+    [Fact]
+    public async Task SyncMonitorsAsync_AboveTheRequestLimit_SendsOneReconcileInParts()
+    {
+        var bodies = CaptureSyncBodies();
+
+        await CronRadarClient.SyncMonitorsAsync(Definitions(2500), "hangfire");
+
+        Assert.Equal(new[] { 1000, 1000, 500 }, bodies.Select(b => b.GetProperty("monitors").GetArrayLength()));
+        Assert.All(bodies, b => Assert.Equal("reconcile-part", b.GetProperty("mode").GetString()));
+        Assert.All(bodies, b => Assert.Equal("hangfire", b.GetProperty("source").GetString()));
+        Assert.Single(bodies.Select(b => b.GetProperty("syncId").GetString()).Distinct());
+        Assert.Equal(new[] { 1, 2, 3 }, bodies.Select(b => b.GetProperty("part").GetInt32()));
+        Assert.All(bodies, b => Assert.Equal(3, b.GetProperty("parts").GetInt32()));
+        var keys = bodies.SelectMany(b => b.GetProperty("monitors").EnumerateArray()).Select(m => m.GetProperty("key").GetString()).ToList();
+        Assert.Equal(Definitions(2500).Select(d => d.Key), keys);
+    }
+
+    [Fact]
+    public async Task SyncMonitorsAsync_EachSyncUsesANewSyncId()
+    {
+        var bodies = CaptureSyncBodies();
+
+        await CronRadarClient.SyncMonitorsAsync(Definitions(1500), "hangfire");
+        await CronRadarClient.SyncMonitorsAsync(Definitions(1500), "hangfire");
+
+        Assert.Equal(2, bodies.Select(b => b.GetProperty("syncId").GetString()).Distinct().Count());
+    }
+
+    [Fact]
+    public async Task SyncMonitorsAsync_RejectedPart_StopsWithoutThrowing()
+    {
+        var bodies = CaptureSyncBodies(HttpStatusCode.TooManyRequests);
+
+        await CronRadarClient.SyncMonitorsAsync(Definitions(2500), "hangfire");
+
+        Assert.Single(bodies);
+    }
+
+    private List<JsonElement> CaptureSyncBodies(Queue<(HttpStatusCode Status, int? RetryAfterSeconds)> responses)
+    {
+        var bodies = new List<JsonElement>();
+        var mockHandler = new Mock<HttpMessageHandler>();
+        mockHandler
+            .Protected()
+            .Setup<Task<HttpResponseMessage>>(
+                "SendAsync",
+                ItExpr.IsAny<HttpRequestMessage>(),
+                ItExpr.IsAny<CancellationToken>())
+            .Returns<HttpRequestMessage, CancellationToken>(async (req, _) =>
+            {
+                bodies.Add(JsonSerializer.Deserialize<JsonElement>(await req.Content!.ReadAsStringAsync()));
+                var (status, retryAfter) = responses.Count > 0 ? responses.Dequeue() : (HttpStatusCode.OK, null);
+                var response = new HttpResponseMessage(status) { Content = new StringContent("{}") };
+                if (retryAfter is { } seconds)
+                    response.Headers.RetryAfter = new System.Net.Http.Headers.RetryConditionHeaderValue(TimeSpan.FromSeconds(seconds));
+                return response;
+            });
+        InjectMockHttpClient(mockHandler);
+        return bodies;
+    }
+
+    private static async Task<List<TimeSpan>> RecordingDelays(Func<Task> act)
+    {
+        var field = typeof(CronRadarClient).GetField("_delay", BindingFlags.Static | BindingFlags.NonPublic)!;
+        var original = field.GetValue(null);
+        var delays = new List<TimeSpan>();
+        field.SetValue(null, new Func<TimeSpan, Task>(delay => { delays.Add(delay); return Task.CompletedTask; }));
+        try { await act(); }
+        finally { field.SetValue(null, original); }
+        return delays;
+    }
+
+    [Fact]
+    public async Task SyncMonitorsAsync_RateLimitedPart_WaitsForRetryAfterAndResendsIt()
+    {
+        var bodies = CaptureSyncBodies(new Queue<(HttpStatusCode, int?)>(new (HttpStatusCode, int?)[]
+        {
+            (HttpStatusCode.OK, null), ((HttpStatusCode)429, 20)
+        }));
+
+        var delays = await RecordingDelays(() => CronRadarClient.SyncMonitorsAsync(Definitions(2500), "hangfire"));
+
+        Assert.Equal(new[] { TimeSpan.FromSeconds(20) }, delays);
+        Assert.Equal(new[] { 1, 2, 2, 3 }, bodies.Select(b => b.GetProperty("part").GetInt32()));
+    }
+
+    [Fact]
+    public async Task SyncMonitorsAsync_RateLimitWaitsBeyondTheBudget_StopTheSync()
+    {
+        var bodies = CaptureSyncBodies(new Queue<(HttpStatusCode, int?)>(new (HttpStatusCode, int?)[]
+        {
+            ((HttpStatusCode)429, 60), ((HttpStatusCode)429, 50), ((HttpStatusCode)429, 30)
+        }));
+
+        var delays = await RecordingDelays(() => CronRadarClient.SyncMonitorsAsync(Definitions(2500), "hangfire"));
+
+        Assert.Equal(new[] { TimeSpan.FromSeconds(60), TimeSpan.FromSeconds(50) }, delays);
+        Assert.Equal(3, bodies.Count);
+    }
+
+    [Fact]
+    public async Task SyncMonitorsAsync_RateLimitedSingleRequest_IsNotRetried()
+    {
+        var bodies = CaptureSyncBodies(new Queue<(HttpStatusCode, int?)>(new (HttpStatusCode, int?)[]
+        {
+            ((HttpStatusCode)429, 20)
+        }));
+
+        var delays = await RecordingDelays(() => CronRadarClient.SyncMonitorsAsync(Definitions(10), "hangfire"));
+
+        Assert.Empty(delays);
+        Assert.Single(bodies);
+    }
+
+    [Fact]
+    public async Task SyncMonitorsAsync_AboveWhatOneReconcileCanCarry_SendsNothing()
+    {
+        var bodies = CaptureSyncBodies();
+
+        await CronRadarClient.SyncMonitorsAsync(Definitions(100_001), "hangfire");
+
+        Assert.Empty(bodies);
+    }
+
+    [Fact]
+    public async Task SyncMonitorsAsync_InvalidEntry_SendsNothing()
+    {
+        var bodies = CaptureSyncBodies();
+        var definitions = Definitions(1500);
+        definitions[1200].Schedule = "not a schedule";
+
+        await CronRadarClient.SyncMonitorsAsync(definitions, "hangfire");
+
+        Assert.Empty(bodies);
+    }
+
+    #endregion
 }
