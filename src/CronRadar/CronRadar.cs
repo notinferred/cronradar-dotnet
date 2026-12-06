@@ -705,7 +705,9 @@ namespace CronRadar
                 {
                     source = source,
                     version = version ?? CronRadarConstants.SdkVersion,
-                    mode = "reconcile",
+                    // A server without multi-part support upserts this mode instead of
+                    // reading the part as the whole registry.
+                    mode = "reconcile-part",
                     syncId = syncId,
                     part = part,
                     parts = parts,

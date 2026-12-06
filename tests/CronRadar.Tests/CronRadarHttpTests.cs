@@ -941,7 +941,7 @@ public class CronRadarHttpTests : IDisposable
         await CronRadarClient.SyncMonitorsAsync(Definitions(2500), "hangfire");
 
         Assert.Equal(new[] { 1000, 1000, 500 }, bodies.Select(b => b.GetProperty("monitors").GetArrayLength()));
-        Assert.All(bodies, b => Assert.Equal("reconcile", b.GetProperty("mode").GetString()));
+        Assert.All(bodies, b => Assert.Equal("reconcile-part", b.GetProperty("mode").GetString()));
         Assert.All(bodies, b => Assert.Equal("hangfire", b.GetProperty("source").GetString()));
         Assert.Single(bodies.Select(b => b.GetProperty("syncId").GetString()).Distinct());
         Assert.Equal(new[] { 1, 2, 3 }, bodies.Select(b => b.GetProperty("part").GetInt32()));
