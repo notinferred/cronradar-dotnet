@@ -5,13 +5,18 @@ All notable changes to the CronRadar .NET SDK will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [1.0.15] - Unreleased
+## [1.0.16] - 2026-12-14
+
+### Changed
+- `SyncMonitors` sends a set of more than 1,000 monitors as one reconcile in parts of up to 1,000 (`mode: "reconcile-part"` with `syncId`, `part`, `parts`; a server without multi-part support upserts them), so removed jobs are still paused once every part arrives. Requires a CronRadar server that accepts multi-part reconcile. A set of more than 100,000 monitors is not sent. A part answered 429 is resent after its `Retry-After`, waiting at most 2 minutes in total per sync.
+
+- `MonitorDefinition.DayMatching` and an optional `dayMatching` argument on `SyncMonitor`, `SyncMonitorAsync`, `StartJob`, `StartJobAsync` and the `Wrap` methods send the day-matching rule (`DayMatching.Either` or `DayMatching.Both`) for a schedule that restricts both day-of-month and day-of-week. It is sent as `monitors[].dayMatching` or, with a schedule, the `dayMatching` ping parameter, and omitted when unset or unknown (the server then derives it from the source). Requires a CronRadar server that accepts `dayMatching`.
+
+## [1.0.15] - 2026-11-12
 
 ### Changed
 - Monitor keys are limited to 100 characters, the server's limit (was 200). A longer key is skipped, and the warning is now written to stderr even when debug logging is off.
 - `CronRadarKeyNormalizer.Normalize` shortens a key over 100 characters to its first 91 characters without trailing hyphens, a hyphen, and the first 8 hex characters of the SHA-256 of the full key. Hangfire and Quartz.NET jobs with long IDs are now monitored under that stable key.
-
-- `SyncMonitors` sends a set of more than 1,000 monitors as one reconcile in parts of up to 1,000 (`mode: "reconcile-part"` with `syncId`, `part`, `parts`; a server without multi-part support upserts them), so removed jobs are still paused once every part arrives. Requires a CronRadar server that accepts multi-part reconcile. A set of more than 100,000 monitors is not sent. A part answered 429 is resent after its `Retry-After`, waiting at most 2 minutes in total per sync.
 
 ### Fixed
 - README examples call `CronRadar.CronRadar.X` fully qualified; `CronRadar.X` after `using CronRadar;` did not compile.

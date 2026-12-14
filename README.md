@@ -114,7 +114,7 @@ Throws: never. Network errors and 4xx/5xx responses are caught and logged when `
 
 Grace period is set globally via the static property `CronRadar.CronRadar.DefaultGracePeriodSeconds` (default 60), or per-monitor via `SyncMonitor`. It's not a per-call argument.
 
-### `StartJobAsync(key, schedule?, apiKey?, executionId?, attempt?)`
+### `StartJobAsync(key, schedule?, apiKey?, executionId?, attempt?, dayMatching?)`
 
 Records that a job has begun executing.
 
@@ -126,6 +126,8 @@ await CronRadar.CronRadar.StartJobAsync("daily-backup", schedule: "0 2 * * *");
 Used in conjunction with `CompleteJobAsync` or `FailJobAsync` to measure duration and detect hung jobs. Pass `schedule` on the first call to auto-register the monitor.
 
 Pass the same opaque `executionId` to every lifecycle call when executions can overlap. `attempt` is a zero-based scheduler retry number. `WrapAsync` generates an execution ID automatically.
+
+`dayMatching` (`DayMatching.Either` or `DayMatching.Both`) sets how a `schedule` that restricts both day-of-month and day-of-week is evaluated, when this call creates the monitor. It is sent only with `schedule`; `MonitorDefinition.DayMatching`, `SyncMonitor` and `SyncMonitorAsync` take the same value. Omit it and the server derives the rule from the source.
 
 ### `CompleteJobAsync(key, apiKey?, executionId?, attempt?, outcomes?)`
 
