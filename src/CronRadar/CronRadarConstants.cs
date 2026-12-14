@@ -23,7 +23,7 @@ namespace CronRadar
         /// <summary>
         /// Base SDK version, reported to the server on sync/reconcile.
         /// </summary>
-        public const string SdkVersion = "1.0.15";
+        public const string SdkVersion = "1.0.16";
 
         /// <summary>
         /// CronRadar API base URL.
