@@ -912,6 +912,83 @@ public class CronRadarHttpTests : IDisposable
         Enumerable.Range(0, count).Select(i => new MonitorDefinition { Key = $"job-{i}", Schedule = "0 2 * * *" }).ToList();
 
     [Fact]
+    public async Task SyncMonitorsAsync_SendsDayMatchingOnlyWhenSet()
+    {
+        var bodies = CaptureSyncBodies();
+        var monitors = new List<MonitorDefinition>
+        {
+            new() { Key = "both-job", Schedule = "0 2 1 * 1", DayMatching = DayMatching.Both },
+            new() { Key = "unset-job", Schedule = "0 2 1 * 1" },
+            new() { Key = "invalid-job", Schedule = "0 2 1 * 1", DayMatching = "sometimes" }
+        };
+
+        await CronRadarClient.SyncMonitorsAsync(monitors, "hangfire");
+
+        var sent = Assert.Single(bodies).GetProperty("monitors");
+        Assert.Equal("both", sent[0].GetProperty("dayMatching").GetString());
+        Assert.False(sent[1].TryGetProperty("dayMatching", out _));
+        Assert.False(sent[2].TryGetProperty("dayMatching", out _));
+    }
+
+    [Fact]
+    public void SyncMonitor_SendsDayMatchingOnlyWhenSet()
+    {
+        var bodies = CaptureSyncBodies();
+
+        CronRadarClient.SyncMonitor("a-job", "0 2 1 * 1", "manual", apiKey: "k", dayMatching: "either");
+        CronRadarClient.SyncMonitor("b-job", "0 2 1 * 1", "manual", apiKey: "k");
+
+        Assert.Equal("either", bodies[0].GetProperty("monitors")[0].GetProperty("dayMatching").GetString());
+        Assert.False(bodies[1].GetProperty("monitors")[0].TryGetProperty("dayMatching", out _));
+    }
+
+    private string? CaptureStartUrl(Action<string> start)
+    {
+        var mockHandler = new Mock<HttpMessageHandler>();
+        string? url = null;
+        mockHandler.Protected()
+            .Setup<Task<HttpResponseMessage>>("SendAsync", ItExpr.IsAny<HttpRequestMessage>(), ItExpr.IsAny<CancellationToken>())
+            .Callback<HttpRequestMessage, CancellationToken>((request, _) => url = request.RequestUri?.PathAndQuery)
+            .ReturnsAsync(new HttpResponseMessage(HttpStatusCode.OK));
+        InjectMockHttpClient(mockHandler);
+        start("test-job");
+        return url;
+    }
+
+    [Fact]
+    public void StartJob_WithScheduleAndDayMatching_AddsDayMatchingQuery()
+    {
+        var url = CaptureStartUrl(key => CronRadarClient.StartJob(key, "0 2 1 * 1", "k", dayMatching: "both"));
+
+        Assert.Contains("schedule=", url);
+        Assert.Contains("dayMatching=both", url);
+    }
+
+    [Fact]
+    public void StartJob_WithoutDayMatching_OmitsIt()
+    {
+        var url = CaptureStartUrl(key => CronRadarClient.StartJob(key, "0 2 1 * 1", "k"));
+
+        Assert.DoesNotContain("dayMatching", url);
+    }
+
+    [Fact]
+    public void StartJob_WithoutSchedule_OmitsDayMatching()
+    {
+        var url = CaptureStartUrl(key => CronRadarClient.StartJob(key, apiKey: "k", dayMatching: "both"));
+
+        Assert.DoesNotContain("dayMatching", url);
+    }
+
+    [Fact]
+    public void StartJob_WithUnknownDayMatching_OmitsIt()
+    {
+        var url = CaptureStartUrl(key => CronRadarClient.StartJob(key, "0 2 1 * 1", "k", dayMatching: "sometimes"));
+
+        Assert.DoesNotContain("dayMatching", url);
+    }
+
+    [Fact]
     public async Task SyncMonitorsAsync_UpToTheRequestLimit_ReconcilesInOneRequest()
     {
         var bodies = CaptureSyncBodies();

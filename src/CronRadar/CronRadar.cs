@@ -109,6 +109,15 @@ namespace CronRadar
             return true;
         }
 
+        private static string? NormalizeDayMatching(string? dayMatching)
+        {
+            if (string.IsNullOrWhiteSpace(dayMatching)) return null;
+            var rule = dayMatching!.Trim().ToLowerInvariant();
+            if (rule == DayMatching.Either || rule == DayMatching.Both) return rule;
+            LogError($"Ignoring unknown dayMatching '{dayMatching}': expected 'either' or 'both'");
+            return null;
+        }
+
         private static bool ValidateSchedule(string? schedule)
         {
             if (string.IsNullOrWhiteSpace(schedule))
@@ -231,7 +240,8 @@ namespace CronRadar
         /// <param name="apiKey">Optional API key. Falls back to CRONRADAR_API_KEY environment variable if not provided.</param>
         /// <param name="executionId">Optional identifier shared by every event for one logical execution.</param>
         /// <param name="attempt">Optional zero-based scheduler retry attempt.</param>
-        public static void StartJob(string monitorKey, string? schedule = null, string? apiKey = null, string? executionId = null, int? attempt = null)
+        /// <param name="dayMatching">Optional <see cref="DayMatching"/> rule for a schedule that restricts both day-of-month and day-of-week; sent only with <paramref name="schedule"/>. Omit to let the server derive it from the source.</param>
+        public static void StartJob(string monitorKey, string? schedule = null, string? apiKey = null, string? executionId = null, int? attempt = null, string? dayMatching = null)
         {
             try
             {
@@ -240,7 +250,7 @@ namespace CronRadar
                 apiKey ??= Environment.GetEnvironmentVariable(CronRadarConstants.ApiKeyEnvironmentVariable) ?? "";
                 if (string.IsNullOrEmpty(apiKey)) return;
 
-                SendLifecyclePing(monitorKey, "start", apiKey, schedule, executionId: executionId, attempt: attempt);
+                SendLifecyclePing(monitorKey, "start", apiKey, schedule, executionId: executionId, attempt: attempt, dayMatching: dayMatching);
             }
             catch (Exception ex)
             {
@@ -257,7 +267,8 @@ namespace CronRadar
         /// <param name="apiKey">Optional API key. Falls back to CRONRADAR_API_KEY environment variable if not provided.</param>
         /// <param name="executionId">Optional identifier shared by every event for one logical execution.</param>
         /// <param name="attempt">Optional zero-based scheduler retry attempt.</param>
-        public static async Task StartJobAsync(string monitorKey, string? schedule = null, string? apiKey = null, string? executionId = null, int? attempt = null)
+        /// <param name="dayMatching">Optional <see cref="DayMatching"/> rule for a schedule that restricts both day-of-month and day-of-week; sent only with <paramref name="schedule"/>. Omit to let the server derive it from the source.</param>
+        public static async Task StartJobAsync(string monitorKey, string? schedule = null, string? apiKey = null, string? executionId = null, int? attempt = null, string? dayMatching = null)
         {
             try
             {
@@ -266,7 +277,7 @@ namespace CronRadar
                 apiKey ??= Environment.GetEnvironmentVariable(CronRadarConstants.ApiKeyEnvironmentVariable) ?? "";
                 if (string.IsNullOrEmpty(apiKey)) return;
 
-                await SendLifecyclePingAsync(monitorKey, "start", apiKey, schedule, executionId: executionId, attempt: attempt).ConfigureAwait(false);
+                await SendLifecyclePingAsync(monitorKey, "start", apiKey, schedule, executionId: executionId, attempt: attempt, dayMatching: dayMatching).ConfigureAwait(false);
             }
             catch (Exception ex)
             {
@@ -389,10 +400,11 @@ namespace CronRadar
         /// <param name="action">The action to wrap</param>
         /// <param name="schedule">Optional cron schedule for auto-registration</param>
         /// <param name="apiKey">Optional API key. Falls back to CRONRADAR_API_KEY environment variable if not provided.</param>
-        public static void Wrap(string monitorKey, Action action, string? schedule = null, string? apiKey = null)
+        /// <param name="dayMatching">Optional <see cref="DayMatching"/> rule for a schedule that restricts both day-of-month and day-of-week. Omit to let the server derive it from the source.</param>
+        public static void Wrap(string monitorKey, Action action, string? schedule = null, string? apiKey = null, string? dayMatching = null)
         {
             var executionId = Guid.NewGuid().ToString("N");
-            StartJob(monitorKey, schedule, apiKey, executionId);
+            StartJob(monitorKey, schedule, apiKey, executionId, dayMatching: dayMatching);
             try
             {
                 action();
@@ -413,10 +425,11 @@ namespace CronRadar
         /// <param name="func">The async function to wrap</param>
         /// <param name="schedule">Optional cron schedule for auto-registration</param>
         /// <param name="apiKey">Optional API key. Falls back to CRONRADAR_API_KEY environment variable if not provided.</param>
-        public static async Task WrapAsync(string monitorKey, Func<Task> func, string? schedule = null, string? apiKey = null)
+        /// <param name="dayMatching">Optional <see cref="DayMatching"/> rule for a schedule that restricts both day-of-month and day-of-week. Omit to let the server derive it from the source.</param>
+        public static async Task WrapAsync(string monitorKey, Func<Task> func, string? schedule = null, string? apiKey = null, string? dayMatching = null)
         {
             var executionId = Guid.NewGuid().ToString("N");
-            await StartJobAsync(monitorKey, schedule, apiKey, executionId).ConfigureAwait(false);
+            await StartJobAsync(monitorKey, schedule, apiKey, executionId, dayMatching: dayMatching).ConfigureAwait(false);
             try
             {
                 await func().ConfigureAwait(false);
@@ -436,10 +449,11 @@ namespace CronRadar
         /// <param name="func">The asynchronous user function to execute.</param>
         /// <param name="schedule">Optional cron schedule for auto-registration.</param>
         /// <param name="apiKey">Optional API key. Falls back to CRONRADAR_API_KEY environment variable if not provided.</param>
-        public static async Task<T> WrapAsync<T>(string monitorKey, Func<Task<T>> func, string? schedule = null, string? apiKey = null)
+        /// <param name="dayMatching">Optional <see cref="DayMatching"/> rule for a schedule that restricts both day-of-month and day-of-week. Omit to let the server derive it from the source.</param>
+        public static async Task<T> WrapAsync<T>(string monitorKey, Func<Task<T>> func, string? schedule = null, string? apiKey = null, string? dayMatching = null)
         {
             var executionId = Guid.NewGuid().ToString("N");
-            await StartJobAsync(monitorKey, schedule, apiKey, executionId).ConfigureAwait(false);
+            await StartJobAsync(monitorKey, schedule, apiKey, executionId, dayMatching: dayMatching).ConfigureAwait(false);
             try
             {
                 var result = await func().ConfigureAwait(false);
@@ -466,7 +480,8 @@ namespace CronRadar
         /// <param name="source">Source framework (e.g., "hangfire", "celery"). Auto-detected if null.</param>
         /// <param name="name">Human-readable name. Generated from key if null.</param>
         /// <param name="apiKey">Optional API key. Falls back to CRONRADAR_API_KEY environment variable if not provided.</param>
-        public static void SyncMonitor(string monitorKey, string schedule, string? source = null, string? name = null, string? apiKey = null)
+        /// <param name="dayMatching">Optional <see cref="DayMatching"/> rule for a schedule that restricts both day-of-month and day-of-week. Omit to let the server derive it from the source.</param>
+        public static void SyncMonitor(string monitorKey, string schedule, string? source = null, string? name = null, string? apiKey = null, string? dayMatching = null)
         {
             try
             {
@@ -492,19 +507,20 @@ namespace CronRadar
                 source ??= DetectSource();
                 name ??= GenerateReadableName(monitorKey);
 
+                var declaration = new Dictionary<string, object>
+                {
+                    ["key"] = monitorKey,
+                    ["name"] = name,
+                    ["schedule"] = schedule,
+                    ["gracePeriod"] = DefaultGracePeriodSeconds
+                };
+                if (NormalizeDayMatching(dayMatching) is string rule)
+                    declaration["dayMatching"] = rule;
+
                 var syncRequest = new
                 {
                     source = source,
-                    monitors = new[]
-                    {
-                        new
-                        {
-                            key = monitorKey,
-                            name = name,
-                            schedule = schedule,
-                            gracePeriod = DefaultGracePeriodSeconds
-                        }
-                    }
+                    monitors = new[] { declaration }
                 };
 
                 var json = JsonSerializer.Serialize(syncRequest);
@@ -542,7 +558,8 @@ namespace CronRadar
         /// <param name="source">Source framework (e.g., "hangfire", "celery"). Auto-detected if null.</param>
         /// <param name="name">Human-readable name. Generated from key if null.</param>
         /// <param name="apiKey">Optional API key. Falls back to CRONRADAR_API_KEY environment variable if not provided.</param>
-        public static async Task SyncMonitorAsync(string monitorKey, string schedule, string? source = null, string? name = null, string? apiKey = null)
+        /// <param name="dayMatching">Optional <see cref="DayMatching"/> rule for a schedule that restricts both day-of-month and day-of-week. Omit to let the server derive it from the source.</param>
+        public static async Task SyncMonitorAsync(string monitorKey, string schedule, string? source = null, string? name = null, string? apiKey = null, string? dayMatching = null)
         {
             try
             {
@@ -568,19 +585,20 @@ namespace CronRadar
                 source ??= DetectSource();
                 name ??= GenerateReadableName(monitorKey);
 
+                var declaration = new Dictionary<string, object>
+                {
+                    ["key"] = monitorKey,
+                    ["name"] = name,
+                    ["schedule"] = schedule,
+                    ["gracePeriod"] = DefaultGracePeriodSeconds
+                };
+                if (NormalizeDayMatching(dayMatching) is string rule)
+                    declaration["dayMatching"] = rule;
+
                 var syncRequest = new
                 {
                     source = source,
-                    monitors = new[]
-                    {
-                        new
-                        {
-                            key = monitorKey,
-                            name = name,
-                            schedule = schedule,
-                            gracePeriod = DefaultGracePeriodSeconds
-                        }
-                    }
+                    monitors = new[] { declaration }
                 };
 
                 var json = JsonSerializer.Serialize(syncRequest);
@@ -659,12 +677,18 @@ namespace CronRadar
 
                 source ??= DetectSource();
 
-                var declarations = valid.Select(m => new
+                var declarations = valid.Select(m =>
                 {
-                    key = m.Key,
-                    name = m.Name ?? GenerateReadableName(m.Key),
-                    schedule = m.Schedule,
-                    gracePeriod = m.GracePeriod ?? DefaultGracePeriodSeconds
+                    var declaration = new Dictionary<string, object>
+                    {
+                        ["key"] = m.Key,
+                        ["name"] = m.Name ?? GenerateReadableName(m.Key),
+                        ["schedule"] = m.Schedule,
+                        ["gracePeriod"] = m.GracePeriod ?? DefaultGracePeriodSeconds
+                    };
+                    if (NormalizeDayMatching(m.DayMatching) is string rule)
+                        declaration["dayMatching"] = rule;
+                    return declaration;
                 }).ToArray();
 
                 var parts = (declarations.Length + MaxSyncMonitors - 1) / MaxSyncMonitors;
@@ -801,11 +825,11 @@ namespace CronRadar
             }
         }
 
-        private static void SendLifecyclePing(string monitorKey, string endpoint, string apiKey, string? schedule = null, string? message = null, string? executionId = null, int? attempt = null, IReadOnlyDictionary<string, object>? outcomes = null)
+        private static void SendLifecyclePing(string monitorKey, string endpoint, string apiKey, string? schedule = null, string? message = null, string? executionId = null, int? attempt = null, IReadOnlyDictionary<string, object>? outcomes = null, string? dayMatching = null)
         {
             try
             {
-                var response = SendLifecyclePingInternal(monitorKey, endpoint, apiKey, schedule, message, executionId, attempt, outcomes);
+                var response = SendLifecyclePingInternal(monitorKey, endpoint, apiKey, schedule, message, executionId, attempt, outcomes, dayMatching);
 
                 // Self-healing: if monitor doesn't exist and schedule provided, create it
                 if (response?.StatusCode == System.Net.HttpStatusCode.NotFound && !string.IsNullOrEmpty(schedule))
@@ -813,10 +837,10 @@ namespace CronRadar
                     Console.WriteLine($"[CronRadar] Monitor '{monitorKey}' not found. Auto-registering...");
                     var source = DetectSource();
                     // non-null: checked by IsNullOrEmpty above, which netstandard2.0 does not annotate
-                    SyncMonitor(monitorKey, schedule!, source, apiKey: apiKey);
+                    SyncMonitor(monitorKey, schedule!, source, apiKey: apiKey, dayMatching: dayMatching);
 
                     // Retry the lifecycle ping
-                    SendLifecyclePingInternal(monitorKey, endpoint, apiKey, schedule, message, executionId, attempt, outcomes);
+                    SendLifecyclePingInternal(monitorKey, endpoint, apiKey, schedule, message, executionId, attempt, outcomes, dayMatching);
                 }
             }
             catch (Exception ex)
@@ -825,7 +849,7 @@ namespace CronRadar
             }
         }
 
-        private static HttpResponseMessage? SendLifecyclePingInternal(string monitorKey, string endpoint, string apiKey, string? schedule = null, string? message = null, string? executionId = null, int? attempt = null, IReadOnlyDictionary<string, object>? outcomes = null)
+        private static HttpResponseMessage? SendLifecyclePingInternal(string monitorKey, string endpoint, string apiKey, string? schedule = null, string? message = null, string? executionId = null, int? attempt = null, IReadOnlyDictionary<string, object>? outcomes = null, string? dayMatching = null)
         {
             try
             {
@@ -842,6 +866,8 @@ namespace CronRadar
                     queryParams.Add($"run_id={Uri.EscapeDataString(executionId)}");
                 if (attempt.HasValue)
                     queryParams.Add($"attempt={attempt.Value}");
+                if (!string.IsNullOrEmpty(schedule) && NormalizeDayMatching(dayMatching) is string rule)
+                    queryParams.Add($"dayMatching={rule}");
 
                 if (queryParams.Count > 0)
                     url += "?" + string.Join("&", queryParams);
@@ -858,11 +884,11 @@ namespace CronRadar
             }
         }
 
-        private static async Task SendLifecyclePingAsync(string monitorKey, string endpoint, string apiKey, string? schedule = null, string? message = null, string? executionId = null, int? attempt = null, IReadOnlyDictionary<string, object>? outcomes = null)
+        private static async Task SendLifecyclePingAsync(string monitorKey, string endpoint, string apiKey, string? schedule = null, string? message = null, string? executionId = null, int? attempt = null, IReadOnlyDictionary<string, object>? outcomes = null, string? dayMatching = null)
         {
             try
             {
-                var response = await SendLifecyclePingInternalAsync(monitorKey, endpoint, apiKey, schedule, message, executionId, attempt, outcomes).ConfigureAwait(false);
+                var response = await SendLifecyclePingInternalAsync(monitorKey, endpoint, apiKey, schedule, message, executionId, attempt, outcomes, dayMatching).ConfigureAwait(false);
 
                 // Self-healing: if monitor doesn't exist and schedule provided, create it
                 if (response?.StatusCode == System.Net.HttpStatusCode.NotFound && !string.IsNullOrEmpty(schedule))
@@ -870,10 +896,10 @@ namespace CronRadar
                     Console.WriteLine($"[CronRadar] Monitor '{monitorKey}' not found. Auto-registering...");
                     var source = DetectSource();
                     // non-null: checked by IsNullOrEmpty above, which netstandard2.0 does not annotate
-                    await SyncMonitorAsync(monitorKey, schedule!, source, apiKey: apiKey).ConfigureAwait(false);
+                    await SyncMonitorAsync(monitorKey, schedule!, source, apiKey: apiKey, dayMatching: dayMatching).ConfigureAwait(false);
 
                     // Retry the lifecycle ping
-                    await SendLifecyclePingInternalAsync(monitorKey, endpoint, apiKey, schedule, message, executionId, attempt, outcomes).ConfigureAwait(false);
+                    await SendLifecyclePingInternalAsync(monitorKey, endpoint, apiKey, schedule, message, executionId, attempt, outcomes, dayMatching).ConfigureAwait(false);
                 }
             }
             catch (Exception ex)
@@ -882,7 +908,7 @@ namespace CronRadar
             }
         }
 
-        private static async Task<HttpResponseMessage?> SendLifecyclePingInternalAsync(string monitorKey, string endpoint, string apiKey, string? schedule = null, string? message = null, string? executionId = null, int? attempt = null, IReadOnlyDictionary<string, object>? outcomes = null)
+        private static async Task<HttpResponseMessage?> SendLifecyclePingInternalAsync(string monitorKey, string endpoint, string apiKey, string? schedule = null, string? message = null, string? executionId = null, int? attempt = null, IReadOnlyDictionary<string, object>? outcomes = null, string? dayMatching = null)
         {
             try
             {
@@ -899,6 +925,8 @@ namespace CronRadar
                     queryParams.Add($"run_id={Uri.EscapeDataString(executionId)}");
                 if (attempt.HasValue)
                     queryParams.Add($"attempt={attempt.Value}");
+                if (!string.IsNullOrEmpty(schedule) && NormalizeDayMatching(dayMatching) is string rule)
+                    queryParams.Add($"dayMatching={rule}");
 
                 if (queryParams.Count > 0)
                     url += "?" + string.Join("&", queryParams);
