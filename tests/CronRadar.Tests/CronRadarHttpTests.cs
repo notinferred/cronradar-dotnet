@@ -16,16 +16,17 @@ namespace CronRadar.Tests;
 /// Tests for HTTP communication in the CronRadar client.
 /// Uses reflection to inject mock HttpClient for testing actual HTTP behavior.
 /// </summary>
+[Collection("CronRadar process configuration")]
 public class CronRadarHttpTests : IDisposable
 {
-    private readonly string _originalApiKey;
+    private readonly string? _originalApiKey;
     private readonly bool _originalDebug;
     private Mock<HttpMessageHandler>? _mockHandler;
     private HttpClient? _mockClient;
 
     public CronRadarHttpTests()
     {
-        _originalApiKey = Environment.GetEnvironmentVariable("CRONRADAR_API_KEY") ?? "";
+        _originalApiKey = Environment.GetEnvironmentVariable("CRONRADAR_API_KEY");
         _originalDebug = CronRadarClient.DebugLoggingEnabled;
 
         // Set up a test API key
@@ -701,6 +702,55 @@ public class CronRadarHttpTests : IDisposable
         Assert.Equal("Test Job Name", monitor.GetProperty("name").GetString());
         Assert.Equal("*/5 * * * *", monitor.GetProperty("schedule").GetString());
         Assert.Equal(60, monitor.GetProperty("gracePeriod").GetInt32());
+    }
+
+    [Theory]
+    [InlineData("@daily")]
+    [InlineData("@HOURLY")]
+    [InlineData("@annually")]
+    [InlineData("@midnight")]
+    [InlineData("@yearly")]
+    [InlineData("@monthly")]
+    [InlineData("@weekly")]
+    public void SyncMonitor_SendsScheduleShortcutUnchanged(string schedule)
+    {
+        var mockHandler = new Mock<HttpMessageHandler>();
+        string? capturedBody = null;
+        mockHandler
+            .Protected()
+            .Setup<Task<HttpResponseMessage>>(
+                "SendAsync",
+                ItExpr.IsAny<HttpRequestMessage>(),
+                ItExpr.IsAny<CancellationToken>())
+            .Callback<HttpRequestMessage, CancellationToken>((req, _) => capturedBody = req.Content?.ReadAsStringAsync().Result)
+            .ReturnsAsync(new HttpResponseMessage(HttpStatusCode.OK));
+        InjectMockHttpClient(mockHandler);
+
+        CronRadarClient.SyncMonitor("test-job", schedule);
+
+        Assert.NotNull(capturedBody);
+        var monitor = JsonSerializer.Deserialize<JsonElement>(capturedBody!).GetProperty("monitors")[0];
+        Assert.Equal(schedule, monitor.GetProperty("schedule").GetString());
+    }
+
+    [Fact]
+    public void SyncMonitor_RebootShortcut_SendsNothing()
+    {
+        var mockHandler = new Mock<HttpMessageHandler>();
+        var requests = 0;
+        mockHandler
+            .Protected()
+            .Setup<Task<HttpResponseMessage>>(
+                "SendAsync",
+                ItExpr.IsAny<HttpRequestMessage>(),
+                ItExpr.IsAny<CancellationToken>())
+            .Callback<HttpRequestMessage, CancellationToken>((_, _) => requests++)
+            .ReturnsAsync(new HttpResponseMessage(HttpStatusCode.OK));
+        InjectMockHttpClient(mockHandler);
+
+        CronRadarClient.SyncMonitor("test-job", "@reboot");
+
+        Assert.Equal(0, requests);
     }
 
     [Fact]

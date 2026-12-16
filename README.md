@@ -107,7 +107,7 @@ await CronRadar.CronRadar.MonitorAsync("daily-backup", schedule: "0 2 * * *");
 | Parameter | Type | Required | Notes |
 |---|---|---|---|
 | `monitorKey` | `string` | yes | Monitor key. Lowercase, kebab/snake/dot-case. At most 100 characters, counted in UTF-16 code units as the server counts them; a longer key skips the call and writes a warning to stderr. |
-| `schedule` | `string?` | optional | Standard 5-field cron expression. Pass it on every report so a missing or deleted monitor registers again. |
+| `schedule` | `string?` | optional | Standard 5-field cron expression or a shortcut such as `@daily`. Pass it on every report so a missing or deleted monitor registers again. |
 | `apiKey` | `string?` | optional | Override the env-var-supplied API key for this call. |
 
 Throws: never. Network errors and 4xx/5xx responses are caught and logged when `DebugLoggingEnabled` is true.
@@ -258,7 +258,7 @@ await CronRadar.CronRadar.MonitorAsync("daily-backup", schedule: "0 2 * * *");
 
 ### My cron expression is rejected
 
-CronRadar uses the standard 5-field POSIX cron format. **Quartz.NET-style 6 or 7-field expressions are not accepted by the base SDK.** If you're using Quartz, use the `CronRadar.Quartz` extension which translates Quartz expressions correctly.
+CronRadar uses the standard 5-field POSIX cron format, evaluated in the application's time zone. `@yearly`, `@annually`, `@monthly`, `@weekly`, `@daily`, `@midnight`, and `@hourly` are also accepted; `@reboot` is not. **Quartz.NET-style 6 or 7-field expressions are not accepted by the base SDK.** If you're using Quartz, use the `CronRadar.Quartz` extension which translates Quartz expressions correctly.
 
 | Wrong (passed to base SDK) | Right |
 |---|---|
