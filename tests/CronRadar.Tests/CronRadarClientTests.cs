@@ -15,6 +15,7 @@ namespace CronRadar.Tests;
 /// Note: The CronRadar class uses a static HttpClient, so some tests verify
 /// expected behavior patterns rather than making actual HTTP calls.
 /// </summary>
+[Collection("CronRadar process configuration")]
 public class CronRadarClientTests
 {
     [Fact]

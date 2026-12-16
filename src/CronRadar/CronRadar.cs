@@ -118,6 +118,11 @@ namespace CronRadar
             return null;
         }
 
+        private static readonly string[] ScheduleShortcuts =
+        {
+            "@yearly", "@annually", "@monthly", "@weekly", "@daily", "@midnight", "@hourly",
+        };
+
         private static bool ValidateSchedule(string? schedule)
         {
             if (string.IsNullOrWhiteSpace(schedule))
@@ -125,12 +130,16 @@ namespace CronRadar
                 return true; // Schedule is optional for many operations
             }
 
+            // The ingestion service expands these shortcuts and rejects @reboot.
+            if (ScheduleShortcuts.Contains(schedule!.Trim(), StringComparer.OrdinalIgnoreCase))
+                return true;
+
             // Basic cron validation: should have 5 or 6 space-separated fields
             // non-null: checked by IsNullOrWhiteSpace above, which netstandard2.0 does not annotate
             var parts = schedule!.Trim().Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
             if (parts.Length < 5 || parts.Length > 6)
             {
-                LogError($"Invalid cron schedule '{schedule}': Expected 5 or 6 fields, got {parts.Length}");
+                LogError($"Invalid cron schedule '{schedule}': Expected 5 or 6 fields or a shortcut such as @daily, got {parts.Length}");
                 return false;
             }
 
