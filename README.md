@@ -15,7 +15,7 @@ For framework auto-discovery, install the matching extension on top of this base
 dotnet add package CronRadar
 ```
 
-Targets `netstandard2.0`, `net6.0`, `net7.0`, `net8.0`, `net9.0`.
+Targets .NET Standard 2.0 and .NET 6 through .NET 11.
 
 ## Setup
 

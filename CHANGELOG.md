@@ -5,6 +5,11 @@ All notable changes to the CronRadar .NET SDK will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.18] - 2026-12-16
+
+### Added
+- Add native .NET 10 and 11 assemblies while retaining .NET Standard 2.0 and .NET 6 through 9.
+
 ## [1.0.17] - 2026-12-16
 
 ### Fixed

@@ -36,7 +36,7 @@ namespace CronRadar
                 try
                 {
                     var deserialized = JsonSerializer.Deserialize<string>(key);
-                    if (!string.IsNullOrEmpty(deserialized))
+                    if (deserialized is { Length: > 0 })
                     {
                         key = deserialized;
                     }
