@@ -1,15 +1,15 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <TargetFrameworks>netstandard2.0;net6.0;net7.0;net8.0;net9.0</TargetFrameworks>
+    <TargetFrameworks>netstandard2.0;net6.0;net7.0;net8.0;net9.0;net10.0;net11.0</TargetFrameworks>
     <LangVersion>latest</LangVersion>
     <Nullable>enable</Nullable>
 
     <!-- Package Information -->
     <PackageId>CronRadar</PackageId>
-    <Version>1.0.17</Version>
-    <AssemblyVersion>1.0.17.0</AssemblyVersion>
-    <FileVersion>1.0.17.0</FileVersion>
+    <Version>1.0.18</Version>
+    <AssemblyVersion>1.0.18.0</AssemblyVersion>
+    <FileVersion>1.0.18.0</FileVersion>
     <Authors>CronRadar</Authors>
     <Company>CronRadar</Company>
     <PackageLicenseFile>LICENSE</PackageLicenseFile>
@@ -20,7 +20,7 @@
     <RepositoryUrl>https://github.com/notinferred/cronradar-dotnet</RepositoryUrl>
     <PackageTags>cronradar;dotnet;scheduled-jobs;cron;monitoring;missed-jobs;failed-jobs;stuck-jobs;heartbeat</PackageTags>
     <PackageReadmeFile>README.md</PackageReadmeFile>
-    <PackageReleaseNotes>Send supported schedule shortcuts such as @daily and @hourly to CronRadar.</PackageReleaseNotes>
+    <PackageReleaseNotes>Add native .NET 10 and 11 assemblies while retaining .NET Standard 2.0 and .NET 6 through 9.</PackageReleaseNotes>
 
     <!-- Build Configuration -->
     <GeneratePackageOnBuild>true</GeneratePackageOnBuild>
@@ -30,11 +30,8 @@
 
   <!-- Minimal dependency for JSON serialization -->
   <ItemGroup>
-    <!-- System.Text.Json for sync endpoint - only needed for older frameworks -->
-    <PackageReference Include="System.Text.Json" Version="4.7.2" Condition="'$(TargetFramework)' == 'netstandard2.0'" />
-    <!-- System.Text.Json 4.7.2 allows System.Text.Encodings.Web 4.7.1 (GHSA-ghhp-997w-qr28); 4.7.2 is the patched floor -->
-    <PackageReference Include="System.Text.Encodings.Web" Version="4.7.2" Condition="'$(TargetFramework)' == 'netstandard2.0'" />
-    <!-- .NET 6+ includes System.Text.Json in the framework -->
+    <!-- .NET 6 and later use the framework serializer. -->
+    <PackageReference Include="System.Text.Json" Version="11.0.1" Condition="'$(TargetFramework)' == 'netstandard2.0'" />
   </ItemGroup>
 
   <ItemGroup>
